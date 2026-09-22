@@ -100,7 +100,7 @@ async function queryChunkBatch ({ pubkey, root, indexes, relays, signal }) {
     authors: [pubkey],
     '#d': [...dByIndex.values()],
     limit: indexes.length
-  }, relays, { signal })
+  }, relays, { signal }).then(response => ({ ...response, result: response.result.map(({ event }) => event) }))
   const byIndex = new Map()
   for (const event of deduplicateEvents(events)) {
     try {
@@ -706,7 +706,7 @@ export function discoverHtmlIconFallbacks (appId, cachedIcon, {
       authors: [pubkey],
       '#d': [dTag]
     }, relays, { signal })
-    const manifestEvent = result.sort((left, right) => right.created_at - left.created_at)[0]
+    const manifestEvent = result.map(({ event }) => event).sort((left, right) => right.created_at - left.created_at)[0]
     if (!manifestEvent) throw new Error('App manifest not found while discovering icon fallbacks')
     const metadata = await fetchAppMetadata(manifestEvent, relays, {
       blossomServers: blossomServersByAuthor[pubkey] || [],

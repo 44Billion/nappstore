@@ -227,7 +227,7 @@ async function loadMissingBlossomServers (pubkeys, { nostrRelays, getRelaysByPub
   const relayToAuthors = pickRelaysForPubkeys(pubkeys, relaysByAuthor)
   const results = await Promise.all(
     [...relayToAuthors.entries()].map(([relay, authors]) =>
-      nostrRelays.getEvents({ kinds: [10063], authors }, [relay])
+      nostrRelays.getEvents({ kinds: [10063], authors }, [relay]).then(response => ({ ...response, result: response.result.map(({ event }) => event) }))
     )
   )
   const latestByPubkey = {}

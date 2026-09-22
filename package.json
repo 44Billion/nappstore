@@ -34,7 +34,7 @@
   "dependencies": {
     "@dicebear/core": "^10.4.0",
     "@dicebear/styles": "^10.3.0",
-    "libp2r2p": "^0.10.12",
+    "libp2r2p": "^0.10.19",
     "nappup": "^2.3.11",
     "nmmr": "^2.0.0",
     "thenameisf": "^1.2.8",

@@ -104,7 +104,7 @@ describe('app metadata fetcher v2', () => {
       content: encode(chunk.contentBytes)
     }))
     mock.method(nostrRelays, 'getEvents', async filter => ({
-      result: events.filter(event => filter['#d'].includes(event.tags[0][1]))
+      result: (events.filter(event => filter['#d'].includes(event.tags[0][1]))).map(event => ({ event, relay: event.meta?.relay ?? 'wss://fixture.test' }))
     }))
     const consoleWarn = mock.method(console, 'warn', () => {})
 
@@ -453,7 +453,7 @@ describe('app metadata fetcher v2', () => {
         async getEvents () {
           queryCount++
           await queryGate
-          return { result: [manifest] }
+          return { result: ([manifest]).map(event => ({ event, relay: event.meta?.relay ?? 'wss://fixture.test' })) }
         }
       }
     }

@@ -82,7 +82,7 @@ describe('Nostr profiles', () => {
 
     const firstRequest = getProfiles([pubkey], dependencies)
     const secondRequest = getProfiles([pubkey], dependencies)
-    resolveRelay({ result: [] })
+    resolveRelay({ result: ([]).map(event => ({ event, relay: event.meta?.relay ?? 'wss://fixture.test' })) })
 
     const [first, second] = await Promise.all([firstRequest, secondRequest])
     const retried = await getProfiles([pubkey], dependencies)
@@ -114,16 +114,16 @@ describe('Nostr profiles', () => {
       _nostrRelays: {
         async getEvents (filter, selectedRelays) {
           calls.push({ authors: filter.authors, relay: selectedRelays[0] })
-          if (selectedRelays[0] !== 'wss://remaining.test') return { result: [] }
+          if (selectedRelays[0] !== 'wss://remaining.test') return { result: ([]).map(event => ({ event, relay: event.meta?.relay ?? 'wss://fixture.test' })) }
           return {
-            result: pubkeys.map((pubkey, index) => ({
+            result: (pubkeys.map((pubkey, index) => ({
               id: String(index + 1).repeat(64),
               kind: 0,
               pubkey,
               created_at: 1,
               tags: [],
               content: JSON.stringify({ name: `Author ${index + 1}` })
-            }))
+            }))).map(event => ({ event, relay: event.meta?.relay ?? 'wss://fixture.test' }))
           }
         }
       },
@@ -154,7 +154,7 @@ describe('Nostr profiles', () => {
       _nostrRelays: {
         async getEvents (filter, selectedRelays) {
           calls.push({ authors: filter.authors, relay: selectedRelays[0] })
-          return { result: [] }
+          return { result: ([]).map(event => ({ event, relay: event.meta?.relay ?? 'wss://fixture.test' })) }
         }
       },
       _getSvgAvatar: () => '<svg />',
@@ -226,7 +226,7 @@ describe('Nostr profiles', () => {
     const profiles = await getProfiles([pubkey], {
       _nostrRelays: {
         async getEvents (_filter, relays) {
-          return { result: eventsByRelay[relays[0]] }
+          return { result: (eventsByRelay[relays[0]]).map(event => ({ event, relay: event.meta?.relay ?? 'wss://fixture.test' })) }
         }
       },
       async _getRelaysByPubkey () {
@@ -268,7 +268,7 @@ describe('Nostr service discovery', () => {
       _nostrRelays: {
         async getEvents () {
           calls++
-          return { result: [], errors: [] }
+          return { result: ([]).map(event => ({ event, relay: event.meta?.relay ?? 'wss://fixture.test' })), errors: [] }
         }
       }
     }
@@ -300,14 +300,14 @@ describe('Nostr service discovery', () => {
     const first = getBlossomServersByPubkey([pubkey], dependencies)
     const second = getBlossomServersByPubkey([pubkey], dependencies)
     release({
-      result: [{
+      result: ([{
         id: 'a'.repeat(64), kind: 10063, pubkey, created_at: 1,
         tags: [
           ['server', 'http://localhost:3000'],
           ['server', 'https://blossom.test/'],
           ['server', 'https://blossom.test/path']
         ]
-      }]
+      }]).map(event => ({ event, relay: event.meta?.relay ?? 'wss://fixture.test' }))
     })
     const [firstResult, secondResult] = await Promise.all([first, second])
     assert.equal(relayMapCalls, 1)

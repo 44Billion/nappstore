@@ -588,7 +588,7 @@ f('nappsIndex', function () {
         limit: 100
       }
       if (curationDTags) filter['#d'] = curationDTags
-      const { result: events } = await nostrRelays.getEvents(filter, relays)
+      const { result: events } = await nostrRelays.getEvents(filter, relays).then(response => ({ ...response, result: response.result.map(({ event }) => event) }))
 
       const latestByAddress = {}
       for (const event of events || []) {
@@ -661,7 +661,7 @@ f('nappsIndex', function () {
           limit: uniqueAddresses.length * 2
         },
         appRelays
-      )
+      ).then(response => ({ ...response, result: response.result.map(({ event }) => event) }))
 
       const seen = new Set(this.bySeenKeys$())
       const wanted = new Set(uniqueAddresses.map(address =>

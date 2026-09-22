@@ -48,7 +48,7 @@ f('profiles-show', ({ h }) => {
         const { result: events } = await nostrRelays.getEvents(
           { kinds: [3], authors: [loggedInPubkey], limit: 1 },
           writeRelays
-        )
+        ).then(response => ({ ...response, result: response.result.map(({ event }) => event) }))
 
         let tags = []
         let content = ''
@@ -126,7 +126,7 @@ f('profiles-show', ({ h }) => {
       const { result: events } = await nostrRelays.getEvents(
         { kinds: [0], authors: [pubkey], limit: 1 },
         writeRelays
-      )
+      ).then(response => ({ ...response, result: response.result.map(({ event }) => event) }))
 
       if (events.length > 0) {
         const profileData = JSON.parse(events[0].content)
@@ -151,7 +151,7 @@ f('profiles-show', ({ h }) => {
         nostrRelays.getEvents(
           { kinds: [35128], authors: [pubkey] },
           writeRelays
-        ),
+        ).then(response => ({ ...response, result: response.result.map(({ event }) => event) })),
         getBlossomServersByPubkey([pubkey])
       ])
       const blossomServers = blossomServersByAuthor[pubkey] || []
@@ -238,7 +238,7 @@ f('profiles-show', ({ h }) => {
       const { result: events } = await nostrRelays.getEvents(
         { kinds: [3], authors: [loggedInPubkey], limit: 1 },
         writeRelays
-      )
+      ).then(response => ({ ...response, result: response.result.map(({ event }) => event) }))
 
       if (events.length > 0) {
         const contactList = events[0]

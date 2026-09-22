@@ -53,7 +53,7 @@ export function useUserCuration () {
             limit: 20
           },
           allRelays
-        )
+        ).then(response => ({ ...response, result: response.result.map(({ event }) => event) }))
         const latest = (events || [])
           .sort((a, b) => b.created_at - a.created_at ||
             String(a.id).localeCompare(String(b.id)))[0]

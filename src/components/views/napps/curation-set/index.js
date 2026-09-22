@@ -1,4 +1,4 @@
-import { f, useStore, useTask } from '#f'
+import { f, useStore, useTask, useLocation } from '#f'
 import '#f/components/f-to-signals.js'
 import { appEncode, naddrDecode } from 'libp2r2p/nip19'
 import { SITE_CURATION_SET } from 'libp2r2p/kind'
@@ -12,7 +12,6 @@ import { findMarkedManifestAsset, getManifestMetadata } from '#helpers/manifest.
 import { getAppLauncherUrl, getAppLauncherUrlForApp } from '#helpers/launcher-url.js'
 import { useToast } from '#shared/toast.js'
 import { useUserCuration } from '#helpers/use-user-curation.js'
-import { useLocation } from '#f'
 import '#shared/avatar.js'
 import '#shared/icons/icon-share.js'
 import '#views/napps/index/app-list-item.js'
@@ -114,7 +113,7 @@ f('nappsCurationSet', ({ h }) => {
             limit: 10
           },
           relays
-        )
+        ).then(response => ({ ...response, result: response.result.map(({ event }) => event) }))
         const event = (events || [])
           .sort((a, b) => b.created_at - a.created_at ||
             String(a.id).localeCompare(String(b.id)))[0]
@@ -158,7 +157,7 @@ f('nappsCurationSet', ({ h }) => {
               limit: addresses.length * 2
             },
             appRelays
-          )
+          ).then(response => ({ ...response, result: response.result.map(({ event }) => event) }))
 
           const wanted = new Set(addresses.map(address =>
             `${address.kind}:${address.pubkey}:${address.dTag}`

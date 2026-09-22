@@ -306,7 +306,7 @@ f('nappsUpload', function () {
         const { result: events } = await nostrRelays.getEvents(
           { kinds: [manifestKind], authors: [app.pubkey], '#d': [app.dTag] },
           allRelays
-        )
+        ).then(response => ({ ...response, result: response.result.map(({ event }) => event) }))
 
         const currentManifest = events
           .filter(event => event.kind === manifestKind)
@@ -416,7 +416,7 @@ f('nappsUpload', function () {
       const { result: events } = await nostrRelays.getEvents(
         { kinds: [35128, 35129, 35130], authors: [pubkey], limit: 400 },
         writeRelays
-      )
+      ).then(response => ({ ...response, result: response.result.map(({ event }) => event) }))
       if (controller.signal.aborted) return
 
       if (events.length === 0) {
