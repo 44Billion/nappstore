@@ -583,6 +583,7 @@ f('nappsUpload', function () {
           }}>
             <span>${selectedFolder ? '✓ Folder Selected' : '📁 Select Folder'}</span>
             <input
+              id="folder-input"
               type="file"
               webkitdirectory
               mozdirectory

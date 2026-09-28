@@ -13,7 +13,8 @@
     "upload": "npm run build && nappup ./dist/nappstore/",
     "serve": "python3 server.py",
     "test": "node --test 'tests/**/*.test.js'",
-    "test:only": "node --test --test-only 'tests/**/*.test.js'"
+    "test:only": "node --test --test-only 'tests/**/*.test.js'",
+    "test:browser": "node ../../44billion/bin/run-browser-tests.js -- node --test tests/browser/upload.browser.js"
   },
   "imports": {
     "#f": "thenameisf",
@@ -34,9 +35,9 @@
   "dependencies": {
     "@dicebear/core": "^10.4.0",
     "@dicebear/styles": "^10.3.0",
-    "libp2r2p": "^0.10.19",
-    "nappup": "^2.3.11",
-    "nmmr": "^2.0.0",
+    "libp2r2p": "^0.10.26",
+    "nappup": "^2.3.12",
+    "nmmr": "^2.0.1",
     "thenameisf": "^1.2.8",
     "url-router": "^13.0.0"
   },

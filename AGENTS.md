@@ -130,3 +130,14 @@ when turning it into a variable, even if it's not in camel-case.
   app publication fails. Do not parse server messages to classify signing errors.
 - Validate recovery messages against the linked nappup API with
   `tests/helpers/upload-error.test.js`; no legacy error-message parsing is needed.
+
+
+## Upload browser regression
+
+- Run `npm run test:browser` for native folder selection and the real upload UI.
+  It uses the production app inside the sibling launcher's bounded Chrome runner,
+  a disposable vault identity and controlled relay sockets. Signatures, NMMR,
+  IndexedDB and nappup remain real; nothing is published to public relays.
+- Coverage includes partial replication success, native input reset, manifest
+  rejection and retry without selecting the folder again. Keep this test separate
+  from `npm test`; setup and limits are in `tests/browser/README.md`.
