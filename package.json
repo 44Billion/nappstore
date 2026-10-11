@@ -1,7 +1,7 @@
 {
   "name": "plusapp",
   "author": "Arthur França",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "+App, the First Nostr App Store",
   "main": "index.js",
   "type": "module",
@@ -35,8 +35,8 @@
   "dependencies": {
     "@dicebear/core": "^10.4.0",
     "@dicebear/styles": "^10.3.0",
-    "libp2r2p": "^0.10.26",
-    "nappup": "^2.3.12",
+    "libp2r2p": "^0.11.20",
+    "nappup": "^2.3.13",
     "nmmr": "^2.0.1",
     "thenameisf": "^1.2.8",
     "url-router": "^13.0.0"

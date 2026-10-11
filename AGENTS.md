@@ -141,3 +141,10 @@ when turning it into a variable, even if it's not in camel-case.
 - Coverage includes partial replication success, native input reset, manifest
   rejection and retry without selecting the folder again. Keep this test separate
   from `npm test`; setup and limits are in `tests/browser/README.md`.
+
+## Relay params dependency contract
+
+Use libp2r2p ^0.11.20 and nappup ^2.3.13. Temporal advice uses optional string
+params in milliseconds, or @Unix milliseconds through the launcher. Keep parsing
+and per-message-type cooldowns in libp2r2p. Validate exact prepared tarballs before
+publication; final lockfiles use npm URLs and the archives' real integrities.
