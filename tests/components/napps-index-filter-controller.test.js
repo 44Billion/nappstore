@@ -29,7 +29,7 @@ function deferred () {
   return Promise.withResolvers()
 }
 
-function flushMicrotasks (turns = 6) {
+function flushMicrotasks (turns = 16) {
   let promise = Promise.resolve()
   for (let i = 0; i < turns; i++) {
     promise = promise.then(() => undefined)
@@ -283,7 +283,7 @@ describe('napps index filter bar race conditions', () => {
 
     // Click 3: All Lists -> No Lists
     store.cycleIs()
-    await flushMicrotasks(4)
+    await flushMicrotasks()
     assert.equal(curationRequests[1].signal.aborted, true)
     assert.equal(store.byIsLoading$(), false)
     assert.equal(store.byHasMore$(), false)
@@ -499,7 +499,7 @@ describe('napps index filter bar race conditions', () => {
 
     // Relay 2 finishes -> populates only relay-two-app and clears atIsLoading$.
     relayTwoGate.resolve()
-    await flushMicrotasks(6)
+    await flushMicrotasks()
     assert.deepEqual(store.atApps$().map(app => app.dTag), ['relay-two-app'])
     assert.equal(store.atIsLoading$(), false)
   })
@@ -536,7 +536,7 @@ describe('napps index filter bar race conditions', () => {
 
     // Second curation resolves with empty list -> finishes cleanly.
     secondCuration.resolve({ result: [] })
-    await flushMicrotasks(6)
+    await flushMicrotasks()
     assert.equal(store.byIsLoading$(), false)
   })
 })

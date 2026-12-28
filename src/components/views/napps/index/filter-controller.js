@@ -1,4 +1,10 @@
 import { SITE_CURATION_SET } from 'libp2r2p/kind'
+import {
+  applyPageApps,
+  createMultiRelayPaginator,
+  dedupeLatestEvents,
+  fetchGroupedRelayEvents
+} from '#views/napps/index/relay-paginator.js'
 
 const APPS_PER_PAGE = 20
 const MANIFEST_KINDS = [35128, 35129, 35130]
@@ -205,7 +211,6 @@ export function createFilterSectionStore ({
     byApps$: [],
     byIsLoading$: false,
     byHasMore$: true,
-    byOldestTimestamp$: Math.floor(Date.now() / 1000),
     bySeenKeys$: [],
     byStarredLoaded$: false,
     byResolving$: false,
@@ -215,8 +220,6 @@ export function createFilterSectionStore ({
     atApps$: [],
     atIsLoading$: false,
     atHasMore$: true,
-    atOldestTimestamp$: Math.floor(Date.now() / 1000),
-    atSeenKeys$: [],
 
     isFilters$: [],
     asFilters$: [],
@@ -226,11 +229,11 @@ export function createFilterSectionStore ({
 
     resetBySection () {
       const run = runtime.by.reset()
+      runtime.byPaginator = null
       this.byResolving$(false)
       this.byApps$([])
       this.byIsLoading$(false)
       this.byHasMore$(true)
-      this.byOldestTimestamp$(Math.floor(Date.now() / 1000))
       this.bySeenKeys$([])
       this.byStarredLoaded$(false)
       this.curationGroups$([])
@@ -239,11 +242,10 @@ export function createFilterSectionStore ({
 
     resetAtSection () {
       const run = runtime.at.reset()
+      runtime.atPaginator = null
       this.atApps$([])
       this.atIsLoading$(false)
       this.atHasMore$(true)
-      this.atOldestTimestamp$(Math.floor(Date.now() / 1000))
-      this.atSeenKeys$([])
       return run
     },
 
@@ -441,8 +443,12 @@ export function createFilterSectionStore ({
       const wanted = new Set(uniqueAddresses.map(address =>
         `${address.kind}:${address.pubkey}:${address.dTag}`
       ))
+      const latestManifests = dedupeLatestEvents(manifests || [], event => {
+        const dTag = getTagValue(event.tags, 'd')?.[0]
+        return dTag ? `${event.kind}:${event.pubkey}:${dTag}` : null
+      })
       const candidateEntries = []
-      for (const event of manifests || []) {
+      for (const event of latestManifests) {
         const dTag = getTagValue(event.tags, 'd')?.[0]
         if (!dTag) continue
         const address = `${event.kind}:${event.pubkey}:${dTag}`
@@ -494,52 +500,67 @@ export function createFilterSectionStore ({
         }
 
         const authorPubkeys = authors.map(author => author.pubkey)
-        const relaysByAuthor = await getRelaysByPubkey(authorPubkeys)
-        if (!runtime.by.isCurrent(token)) return
-        const relayToAuthors = pickRelaysForPubkeys(authorPubkeys, relaysByAuthor)
-        const relays = [...new Set([...relayToAuthors.keys(), ...nappRelays])]
-        const filter = {
-          kinds: [35128],
-          authors: authorPubkeys,
-          until: this.byOldestTimestamp$(),
-          limit: APPS_PER_PAGE
-        }
-
-        const existingKeys = new Set(this.bySeenKeys$())
-        const candidateEntries = []
-        let rawEventCount = 0
-        let oldestCreatedAt = this.byOldestTimestamp$()
-        const generator = nostrRelays.getEventsGenerator(filter, relays, { timeout: 20000, signal })
-
-        for await (const item of generator) {
+        if (!runtime.byPaginator) {
+          const relaysByAuthor = await getRelaysByPubkey(authorPubkeys)
           if (!runtime.by.isCurrent(token)) return
-          if (item.type !== 'event') continue
-          const event = item.event
-          rawEventCount++
-          if (event.created_at < oldestCreatedAt) oldestCreatedAt = event.created_at
+          const relayToAuthors = pickRelaysForPubkeys(authorPubkeys, relaysByAuthor)
+          const relays = [...new Set([...relayToAuthors.keys(), ...nappRelays])]
+          runtime.byPaginator = createMultiRelayPaginator({ relays, pageSize: APPS_PER_PAGE })
+        }
 
-          const dTag = getTagValue(event.tags, 'd')?.[0]
-          if (!dTag) continue
-          const address = `${event.pubkey}:${event.kind}:${dTag}`
-          const key = splitMode ? `publisher:${address}` : address
-          if (existingKeys.has(key)) continue
-          existingKeys.add(key)
+        const page = await runtime.byPaginator.nextPage({
+          buildFilter: (until, limit) => ({
+            kinds: [35128],
+            authors: authorPubkeys,
+            until,
+            limit
+          }),
+          fetchGroup: (filter, groupRelays, opts) => fetchGroupedRelayEvents(
+            nostrRelays,
+            filter,
+            groupRelays,
+            { timeout: 20000, ...opts }
+          ),
+          getEventKey: event => {
+            const dTag = getTagValue(event.tags, 'd')?.[0]
+            if (!dTag) return null
+            const address = `${event.pubkey}:${event.kind}:${dTag}`
+            return splitMode ? `publisher:${address}` : address
+          },
+          signal,
+          isCurrent: () => runtime.by.isCurrent(token)
+        })
+        if (!page || !runtime.by.isCurrent(token)) return
+
+        const buildEntry = event => {
           const app = this.createAppFromManifestEvent(event)
-          if (app) {
-            app.source = 'publisher'
-            candidateEntries.push({ app, event })
-          }
+          if (!app) return null
+          app.source = 'publisher'
+          return { app, event }
         }
-        if (!runtime.by.isCurrent(token)) return
+        const newEntries = page.emitted.map(buildEntry).filter(Boolean)
+        const upgradedEntries = page.upgraded.map(buildEntry).filter(Boolean)
+        const updatedEvents = [
+          ...newEntries.map(entry => entry.event),
+          ...upgradedEntries.map(entry => entry.event)
+        ]
 
-        this.bySeenKeys$([...existingKeys])
-        this.byApps$([...this.byApps$(), ...candidateEntries.map(entry => entry.app)])
-        if (rawEventCount > 0) this.byOldestTimestamp$(oldestCreatedAt - 1)
-        if (candidateEntries.length) {
-          this.fetchMetadataAndProfiles(candidateEntries.map(entry => entry.event))
+        if (newEntries.length || upgradedEntries.length) {
+          this.byApps$(applyPageApps(
+            this.byApps$(),
+            newEntries.map(entry => entry.app),
+            upgradedEntries.map(entry => entry.app),
+            {
+              match: (existing, incoming) =>
+                existing.id === incoming.id &&
+                (!splitMode || existing.source === incoming.source)
+            }
+          ))
         }
-        if (rawEventCount === 0 ||
-          (candidateEntries.length < APPS_PER_PAGE / 2 && rawEventCount < APPS_PER_PAGE)) {
+        if (updatedEvents.length) {
+          this.fetchMetadataAndProfiles(updatedEvents)
+        }
+        if (!page.hasMore) {
           this.byHasMore$(false)
         }
       } catch (err) {
@@ -557,42 +578,53 @@ export function createFilterSectionStore ({
       this.atIsLoading$(true)
 
       try {
-        const filter = {
-          kinds: [35128],
-          until: this.atOldestTimestamp$(),
-          limit: APPS_PER_PAGE
+        if (!runtime.atPaginator) {
+          runtime.atPaginator = createMultiRelayPaginator({ relays, pageSize: APPS_PER_PAGE })
         }
-        const existingKeys = new Set(this.atSeenKeys$())
-        const candidateEntries = []
-        let rawEventCount = 0
-        let oldestCreatedAt = this.atOldestTimestamp$()
-        const generator = nostrRelays.getEventsGenerator(filter, relays, { timeout: 20000, signal })
 
-        for await (const item of generator) {
-          if (!runtime.at.isCurrent(token)) return
-          if (item.type !== 'event') continue
-          const event = item.event
-          rawEventCount++
-          if (event.created_at < oldestCreatedAt) oldestCreatedAt = event.created_at
+        const page = await runtime.atPaginator.nextPage({
+          buildFilter: (until, limit) => ({
+            kinds: [35128],
+            until,
+            limit
+          }),
+          fetchGroup: (filter, groupRelays, opts) => fetchGroupedRelayEvents(
+            nostrRelays,
+            filter,
+            groupRelays,
+            { timeout: 20000, ...opts }
+          ),
+          getEventKey: event => {
+            const dTag = getTagValue(event.tags, 'd')?.[0]
+            return dTag ? `${event.pubkey}:${event.kind}:${dTag}` : null
+          },
+          signal,
+          isCurrent: () => runtime.at.isCurrent(token)
+        })
+        if (!page || !runtime.at.isCurrent(token)) return
 
-          const dTag = getTagValue(event.tags, 'd')?.[0]
-          if (!dTag) continue
-          const key = `${event.pubkey}:${event.kind}:${dTag}`
-          if (existingKeys.has(key)) continue
-          existingKeys.add(key)
+        const buildEntry = event => {
           const app = this.createAppFromManifestEvent(event)
-          if (app) candidateEntries.push({ app, event })
+          return app ? { app, event } : null
         }
-        if (!runtime.at.isCurrent(token)) return
+        const newEntries = page.emitted.map(buildEntry).filter(Boolean)
+        const upgradedEntries = page.upgraded.map(buildEntry).filter(Boolean)
+        const updatedEvents = [
+          ...newEntries.map(entry => entry.event),
+          ...upgradedEntries.map(entry => entry.event)
+        ]
 
-        this.atSeenKeys$([...existingKeys])
-        this.atApps$([...this.atApps$(), ...candidateEntries.map(entry => entry.app)])
-        if (rawEventCount > 0) this.atOldestTimestamp$(oldestCreatedAt - 1)
-        if (candidateEntries.length) {
-          this.fetchMetadataAndProfiles(candidateEntries.map(entry => entry.event))
+        if (newEntries.length || upgradedEntries.length) {
+          this.atApps$(applyPageApps(
+            this.atApps$(),
+            newEntries.map(entry => entry.app),
+            upgradedEntries.map(entry => entry.app)
+          ))
         }
-        if (rawEventCount === 0 ||
-          (candidateEntries.length < APPS_PER_PAGE / 2 && rawEventCount < APPS_PER_PAGE)) {
+        if (updatedEvents.length) {
+          this.fetchMetadataAndProfiles(updatedEvents)
+        }
+        if (!page.hasMore) {
           this.atHasMore$(false)
         }
       } catch (err) {

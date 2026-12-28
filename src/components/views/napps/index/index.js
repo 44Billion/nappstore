@@ -34,6 +34,11 @@ import {
   createSectionController,
   getByFilterMode
 } from '#views/napps/index/filter-controller.js'
+import {
+  applyPageApps,
+  createMultiRelayPaginator,
+  fetchGroupedRelayEvents
+} from '#views/napps/index/relay-paginator.js'
 
 const APPS_PER_PAGE = 20
 const DEFAULT_MANIFEST_KIND = 35128
@@ -98,14 +103,16 @@ f('nappsIndex', function () {
   const runtime = useMemo(() => ({
     by: createSectionController(),
     at: createSectionController(),
-    discover: createSectionController()
+    discover: createSectionController(),
+    byPaginator: null,
+    atPaginator: null,
+    discoverPaginator: null
   }))
 
   const store = useStore(() => ({
     apps$: [],
     isLoading$: false,
     hasMore$: true,
-    oldestTimestamp$: Math.floor(Date.now() / 1000),
     profileCache$: {},
     includingSpam$: false,
     isFirstLoad$: true,
@@ -147,68 +154,78 @@ f('nappsIndex', function () {
       }
     },
 
-    // Streams unified manifest events from the relay and updates the UI as each arrives.
+    // Streams unified manifest events from the relays in chronological K-way pages.
     async loadMoreApps () {
       if (this.isLoading$() || !this.hasMore$()) return
       const { token, signal } = runtime.discover.current()
       this.isLoading$(true)
 
       try {
+        if (!runtime.discoverPaginator) {
+          runtime.discoverPaginator = createMultiRelayPaginator({
+            relays: nappRelays,
+            pageSize: APPS_PER_PAGE
+          })
+        }
+
         let retryWithSpam = true
         while (retryWithSpam) {
           if (!runtime.discover.isCurrent(token)) return
           retryWithSpam = false
 
-          const filter = {
-            kinds: [35128],
-            until: this.oldestTimestamp$(),
-            limit: APPS_PER_PAGE
-          }
-          if (this.includingSpam$()) filter.search = 'is:spam'
+          const page = await runtime.discoverPaginator.nextPage({
+            buildFilter: (until, limit) => {
+              const filter = { kinds: [35128], until, limit }
+              if (this.includingSpam$()) filter.search = 'is:spam'
+              return filter
+            },
+            fetchGroup: (filter, groupRelays, opts) => fetchGroupedRelayEvents(
+              nostrRelays,
+              filter,
+              groupRelays,
+              { timeout: 20000, ...opts }
+            ),
+            getEventKey: event => {
+              const dTagValue = getTagValue(event.tags, 'd')?.[0]
+              return dTagValue ? `${event.pubkey}:${event.kind}:${dTagValue}` : null
+            },
+            signal,
+            isCurrent: () => runtime.discover.isCurrent(token)
+          })
+          if (!page || !runtime.discover.isCurrent(token)) return
 
-          const existingKeys = new Set(
-            this.apps$().map(app => `${app.pubkey}:${app.kind}:${app.dTag}`)
-          )
-          const candidateEntries = []
-          let rawEventCount = 0
-          let oldestCreatedAt = this.oldestTimestamp$()
-
-          const generator = nostrRelays.getEventsGenerator(filter, nappRelays, { timeout: 20000, signal })
-          for await (const item of generator) {
-            if (!runtime.discover.isCurrent(token)) return
-            if (item.type !== 'event') continue
-            const event = item.event
-            rawEventCount++
-            if (event.created_at < oldestCreatedAt) oldestCreatedAt = event.created_at
-
-            const dTagValue = getTagValue(event.tags, 'd')?.[0]
-            if (!dTagValue) continue
-            const key = `${event.pubkey}:${event.kind}:${dTagValue}`
-            if (existingKeys.has(key)) continue
-            existingKeys.add(key)
-
+          const buildEntry = event => {
             const app = this.createAppFromManifestEvent(event)
-            if (!app) continue
-            candidateEntries.push({ app, event })
+            return app ? { app, event } : null
           }
-          if (!runtime.discover.isCurrent(token)) return
+          const newEntries = page.emitted.map(buildEntry).filter(Boolean)
+          const upgradedEntries = page.upgraded.map(buildEntry).filter(Boolean)
+          const pendingManifestEvents = [
+            ...newEntries.map(entry => entry.event),
+            ...upgradedEntries.map(entry => entry.event)
+          ]
 
-          this.apps$([...this.apps$(), ...candidateEntries.map(entry => entry.app)])
-          const pendingManifestEvents = candidateEntries.map(entry => entry.event)
-          const newAppCount = candidateEntries.length
+          if (newEntries.length > 0 || upgradedEntries.length > 0) {
+            this.apps$(applyPageApps(
+              this.apps$(),
+              newEntries.map(entry => entry.app),
+              upgradedEntries.map(entry => entry.app)
+            ))
+          }
+          if (pendingManifestEvents.length > 0) {
+            this.fetchMetadataAndProfiles(pendingManifestEvents)
+          }
 
-          if (rawEventCount > 0) this.oldestTimestamp$(oldestCreatedAt - 1)
-          if (pendingManifestEvents.length > 0) this.fetchMetadataAndProfiles(pendingManifestEvents)
-
-          const seemsExhausted = rawEventCount === 0 ||
-            (newAppCount < APPS_PER_PAGE / 2 && rawEventCount < APPS_PER_PAGE)
-          if (seemsExhausted && !this.includingSpam$()) {
+          if (!page.hasMore && !this.includingSpam$()) {
             this.includingSpam$(true)
-            this.oldestTimestamp$(Math.floor(Date.now() / 1000))
-            retryWithSpam = true
-            continue
+            runtime.discoverPaginator.resetCursors()
+            if (newEntries.length < APPS_PER_PAGE) {
+              retryWithSpam = true
+              continue
+            }
+          } else if (!page.hasMore) {
+            this.hasMore$(false)
           }
-          if (seemsExhausted) this.hasMore$(false)
         }
         this.isFirstLoad$(false)
       } catch (err) {
