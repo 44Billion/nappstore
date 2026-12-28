@@ -689,12 +689,13 @@ f('nappsIndex', function () {
     <icon-share props=${{ size: '18px' }} />
   `)
 
-  const sectionHeader = useCallback((title, onShare) => this.h`
+  const sectionHeader = useCallback((title, onShare, { marginTop = '0' } = {}) => this.h`
     <div style=${{
       display: 'flex',
       alignItems: 'center',
       justifyContent: 'space-between',
       gap: '12px',
+      marginTop,
       paddingBottom: '5px'
     }}>
       <div style=${{
@@ -731,6 +732,7 @@ f('nappsIndex', function () {
     .join(', ')
   const bySectionVisible = byAuthors.length > 0 || store.byResolving$()
   const atSectionVisible = atRelays.length > 0
+  const hasFilteredSections = bySectionVisible || atSectionVisible
 
   return this.h`
     <div style=${{
@@ -1063,14 +1065,24 @@ f('nappsIndex', function () {
       ${
         atSectionVisible
           ? this.h`
-              ${sectionHeader('Apps from selected relays', () => store.shareSection('at'))}
+              ${sectionHeader(
+                'Apps from selected relays',
+                () => store.shareSection('at'),
+                { marginTop: bySectionVisible ? '32px' : '0' }
+              )}
               ${renderList('at', atApps, atIsLoading, atHasMore, atObserverTarget$, 'No apps found on these relays')}
             `
           : ''
       }
 
       <!-- Default Discover -->
-      <div style=${{ fontSize: '21px', fontWeight: 'bold', color: cssVars.colors.fg, paddingBottom: '5px' }}>
+      <div style=${{
+        fontSize: '21px',
+        fontWeight: 'bold',
+        color: cssVars.colors.fg,
+        marginTop: hasFilteredSections ? '48px' : '0',
+        paddingBottom: '5px'
+      }}>
         Discover Apps
       </div>
       ${
