@@ -1,4 +1,4 @@
-import { f, useCallback, useStore, useTask, useSignal, useGlobalSignal, useLocation } from '#f'
+import { f, useCallback, useMemo, useStore, useTask, useSignal, useGlobalSignal, useLocation } from '#f'
 import '#f/components/f-to-signals.js'
 import { appEncode, naddrEncode } from 'libp2r2p/nip19'
 import { SITE_CURATION_SET } from 'libp2r2p/kind'
@@ -29,12 +29,16 @@ import '#shared/icons/icon-share.js'
 import '#shared/icons/icon-x.js'
 import '#views/napps/index/app-list-item.js'
 import '#views/napps/index/curation-set-card.js'
+import {
+  createFilterSectionStore,
+  createSectionController,
+  getByFilterMode
+} from '#views/napps/index/filter-controller.js'
 
 const APPS_PER_PAGE = 20
 const DEFAULT_MANIFEST_KIND = 35128
 const PROFILE_RETRY_DELAY_MS = 15000
 const MANIFEST_KINDS = [35128, 35129, 35130]
-const DEFAULT_CURATION_D_TAG = 'starred'
 
 function getTagValue (tags, key) {
   if (!Array.isArray(tags)) return null
@@ -91,6 +95,11 @@ f('nappsIndex', function () {
   const filterBarOpen$ = useGlobalSignal('nappstore-filter-bar', false)
   const { showToast } = useToast()
   const userCuration = useUserCuration()
+  const runtime = useMemo(() => ({
+    by: createSectionController(),
+    at: createSectionController(),
+    discover: createSectionController()
+  }))
 
   const store = useStore(() => ({
     apps$: [],
@@ -106,29 +115,18 @@ f('nappsIndex', function () {
     retriedProfilePubkeys$: [],
     profileRetryTimeoutId$: null,
 
-    byAuthors$: [],
-    byApps$: [],
-    byIsLoading$: false,
-    byHasMore$: true,
-    byOldestTimestamp$: Math.floor(Date.now() / 1000),
-    bySeenKeys$: [],
-    byStarredLoaded$: false,
-    byResolving$: false,
-    curationGroups$: [],
-
-    atRelays$: [],
-    atApps$: [],
-    atIsLoading$: false,
-    atHasMore$: true,
-    atOldestTimestamp$: Math.floor(Date.now() / 1000),
-    atSeenKeys$: [],
-
-    isFilters$: [],
-    asFilters$: [],
-    noFilters$: [],
-    syncToken$: 0,
-    lastByQueryKey$: '',
-    lastAtQueryKey$: '',
+    ...createFilterSectionStore({
+      runtime,
+      loc,
+      showToast,
+      normalizeRelay: normalizeStoreRelay,
+      resolveUserReference,
+      tryDecodeUserReference,
+      getRelaysByPubkey,
+      pickRelaysForPubkeys,
+      nostrRelays,
+      nappRelays
+    }),
 
     showOpenFeedback (appId) {
       const existingTimeout = this.pendingOpenTimeoutId$()
@@ -152,11 +150,13 @@ f('nappsIndex', function () {
     // Streams unified manifest events from the relay and updates the UI as each arrives.
     async loadMoreApps () {
       if (this.isLoading$() || !this.hasMore$()) return
+      const { token, signal } = runtime.discover.current()
       this.isLoading$(true)
 
       try {
         let retryWithSpam = true
         while (retryWithSpam) {
+          if (!runtime.discover.isCurrent(token)) return
           retryWithSpam = false
 
           const filter = {
@@ -173,8 +173,9 @@ f('nappsIndex', function () {
           let rawEventCount = 0
           let oldestCreatedAt = this.oldestTimestamp$()
 
-          const generator = nostrRelays.getEventsGenerator(filter, nappRelays, { timeout: 20000 })
+          const generator = nostrRelays.getEventsGenerator(filter, nappRelays, { timeout: 20000, signal })
           for await (const item of generator) {
+            if (!runtime.discover.isCurrent(token)) return
             if (item.type !== 'event') continue
             const event = item.event
             rawEventCount++
@@ -190,6 +191,7 @@ f('nappsIndex', function () {
             if (!app) continue
             candidateEntries.push({ app, event })
           }
+          if (!runtime.discover.isCurrent(token)) return
 
           this.apps$([...this.apps$(), ...candidateEntries.map(entry => entry.app)])
           const pendingManifestEvents = candidateEntries.map(entry => entry.event)
@@ -210,9 +212,10 @@ f('nappsIndex', function () {
         }
         this.isFirstLoad$(false)
       } catch (err) {
+        if (!runtime.discover.isCurrent(token) || signal.aborted) return
         console.error('Failed to load apps:', err)
       } finally {
-        this.isLoading$(false)
+        if (runtime.discover.isCurrent(token)) this.isLoading$(false)
       }
     },
 
@@ -454,536 +457,6 @@ f('nappsIndex', function () {
       }
     },
 
-    resetBySection () {
-      this.byApps$([])
-      this.byIsLoading$(false)
-      this.byHasMore$(true)
-      this.byOldestTimestamp$(Math.floor(Date.now() / 1000))
-      this.bySeenKeys$([])
-      this.byStarredLoaded$(false)
-      this.curationGroups$([])
-    },
-
-    resetAtSection () {
-      this.atApps$([])
-      this.atIsLoading$(false)
-      this.atHasMore$(true)
-      this.atOldestTimestamp$(Math.floor(Date.now() / 1000))
-      this.atSeenKeys$([])
-    },
-
-    syncFromQuery (params) {
-      const byValues = params.getAll('by').map(value => value.trim()).filter(Boolean)
-      const atValues = params.getAll('at').map(value => value.trim()).filter(Boolean)
-      const asValues = params.getAll('as')
-        .map(value => value.trim())
-        .filter(value => value === 'publisher')
-      const isValues = params.getAll('is')
-        .map(value => value.trim())
-        .filter(Boolean)
-      const noValues = params.getAll('no')
-        .map(value => value.trim())
-        .filter(value => value === 'as' || value === 'is')
-      const activeIs = byValues.length ? isValues : []
-      const activeAs = byValues.length ? asValues : []
-      const activeNo = byValues.length ? noValues : []
-      const queryKey = JSON.stringify({
-        by: byValues,
-        as: asValues,
-        is: isValues,
-        no: noValues,
-        at: atValues
-      })
-      const byKey = JSON.stringify({
-        by: byValues,
-        as: activeAs,
-        is: activeIs,
-        no: activeNo
-      })
-      const atKey = JSON.stringify({ at: atValues })
-
-      // Each section only reloads when its own inputs changed.
-      if (atKey !== this.lastAtQueryKey$()) {
-        this.lastAtQueryKey$(atKey)
-        this.atRelays$(atValues.map(normalizeStoreRelay).filter(Boolean))
-        this.resetAtSection()
-        if (this.atRelays$().length) this.loadMoreAtApps()
-      }
-
-      if (byKey === this.lastByQueryKey$()) return
-      this.lastByQueryKey$(byKey)
-      this.isFilters$(activeIs)
-      this.asFilters$(activeAs)
-      this.noFilters$(activeNo)
-      this.byAuthors$([])
-      this.resetBySection()
-      if (!byValues.length) return
-
-      const token = this.syncToken$() + 1
-      this.syncToken$(token)
-      this.byResolving$(true)
-      Promise.all(byValues.map(async value => {
-        try {
-          const resolved = await resolveUserReference(value)
-          return resolved ? { pubkey: resolved.pubkey, label: resolved.label } : null
-        } catch {
-          return null
-        }
-      })).then(results => {
-        if (this.syncToken$() !== token) return
-        const authors = results.filter(Boolean)
-        this.byAuthors$(authors)
-        this.byResolving$(false)
-        if (authors.length) {
-          this.loadProfiles(authors.map(author => author.pubkey))
-          this.loadMoreByApps()
-        }
-        const canonicalBy = authors.map(author => author.label)
-        const canonicalQueryKey = JSON.stringify({
-          by: canonicalBy,
-          as: asValues,
-          is: isValues,
-          no: noValues,
-          at: atValues
-        })
-        if (canonicalQueryKey !== queryKey) {
-          const canonicalByKey = JSON.stringify({
-            by: canonicalBy,
-            as: activeAs,
-            is: activeIs,
-            no: activeNo
-          })
-          this.lastByQueryKey$(canonicalByKey)
-          loc.replaceState(null, '', this.buildQueryUrl({
-            by: canonicalBy,
-            as: asValues,
-            is: isValues,
-            no: noValues,
-            at: atValues
-          }))
-        }
-      })
-    },
-
-    async loadStarredApps () {
-      const authors = this.byAuthors$()
-      if (!authors.length) return
-      const authorPubkeys = authors.map(author => author.pubkey)
-      const relaysByAuthor = await getRelaysByPubkey(authorPubkeys)
-      const relayToAuthors = pickRelaysForPubkeys(authorPubkeys, relaysByAuthor)
-      const relays = [...new Set([...relayToAuthors.keys(), ...nappRelays])]
-      const isFilters = this.isFilters$()
-      const as = this.asFilters$()
-      const no = this.noFilters$()
-      const defaultMode = as.length === 0 && isFilters.length === 0
-      const curationDTags = isFilters.length ? isFilters : null
-      const includePublisher = defaultMode
-        ? !no.includes('as')
-        : as.includes('publisher')
-      const splitMode = includePublisher
-
-      const filter = {
-        kinds: [SITE_CURATION_SET],
-        authors: authorPubkeys,
-        limit: 100
-      }
-      if (curationDTags) filter['#d'] = curationDTags
-      const { result: events } = await nostrRelays.getEvents(filter, relays).then(response => ({ ...response, result: response.result.map(({ event }) => event) }))
-
-      const latestByAddress = {}
-      for (const event of events || []) {
-        const dTag = getTagValue(event.tags, 'd')?.[0]
-        if (!dTag || (curationDTags && !curationDTags.includes(dTag))) continue
-        const addressKey = `${event.pubkey}:${dTag}`
-        const current = latestByAddress[addressKey]
-        if (!current ||
-          event.created_at > current.created_at ||
-          (event.created_at === current.created_at && event.id > current.id)) {
-          latestByAddress[addressKey] = event
-        }
-      }
-
-      const groups = new Map()
-      const addresses = []
-      for (const event of Object.values(latestByAddress)) {
-        const dTag = getTagValue(event.tags, 'd')?.[0]
-        if (!dTag) continue
-        let group = groups.get(dTag)
-        if (!group) group = { dTag, title: null, description: null, addresses: [] }
-        if (!group.authorPubkey) group.authorPubkey = event.pubkey
-        const title = getTagValue(event.tags, 'title')?.[0]
-        const description = getTagValue(event.tags, 'description')?.[0]
-        if (!group.title && title) group.title = title
-        if (!group.description && description) group.description = description
-        for (const tag of event?.tags || []) {
-          if (tag?.[0] !== 'a' || typeof tag[1] !== 'string') continue
-          const match = tag[1].match(/^(\d+):([0-9a-f]{64}):(.+)$/)
-          if (!match || !MANIFEST_KINDS.includes(Number(match[1]))) continue
-          group.addresses.push(tag[1])
-          addresses.push({
-            kind: Number(match[1]),
-            pubkey: match[2],
-            dTag: match[3]
-          })
-        }
-        groups.set(dTag, group)
-      }
-      const orderedGroups = [...groups.values()].map(group => ({
-        ...group,
-        authorRelays: (relaysByAuthor[group.authorPubkey]?.write || []).slice(0, 2),
-        addresses: [...new Set(group.addresses)]
-      }))
-      const order = isFilters.length ? isFilters : [DEFAULT_CURATION_D_TAG]
-      orderedGroups.sort((left, right) => {
-        const leftIndex = order.indexOf(left.dTag)
-        const rightIndex = order.indexOf(right.dTag)
-        if (leftIndex === -1 && rightIndex === -1) return left.dTag.localeCompare(right.dTag)
-        if (leftIndex === -1) return 1
-        if (rightIndex === -1) return -1
-        return leftIndex - rightIndex
-      })
-      this.curationGroups$(orderedGroups)
-
-      const uniqueAddresses = [...new Map(
-        addresses.map(address => [`${address.kind}:${address.pubkey}:${address.dTag}`, address])
-      ).values()]
-      if (!uniqueAddresses.length) return
-
-      const appAuthors = [...new Set(uniqueAddresses.map(address => address.pubkey))]
-      const appRelaysByAuthor = await getRelaysByPubkey(appAuthors)
-      const appRelayToAuthors = pickRelaysForPubkeys(appAuthors, appRelaysByAuthor)
-      const appRelays = [...new Set([...appRelayToAuthors.keys(), ...nappRelays])]
-      const { result: manifests } = await nostrRelays.getEvents(
-        {
-          kinds: [...new Set(uniqueAddresses.map(address => address.kind))],
-          authors: appAuthors,
-          '#d': [...new Set(uniqueAddresses.map(address => address.dTag))],
-          limit: uniqueAddresses.length * 2
-        },
-        appRelays
-      ).then(response => ({ ...response, result: response.result.map(({ event }) => event) }))
-
-      const seen = new Set(this.bySeenKeys$())
-      const wanted = new Set(uniqueAddresses.map(address =>
-        `${address.kind}:${address.pubkey}:${address.dTag}`
-      ))
-      const candidateEntries = []
-      for (const event of manifests || []) {
-        const dTag = getTagValue(event.tags, 'd')?.[0]
-        if (!dTag) continue
-        const address = `${event.kind}:${event.pubkey}:${dTag}`
-        const key = splitMode ? `curated:${address}` : address
-        if (!wanted.has(address) || seen.has(key)) continue
-        seen.add(key)
-        const app = this.createAppFromManifestEvent(event)
-        if (app) {
-          app.source = 'curated'
-          candidateEntries.push({ app, event })
-        }
-      }
-      this.bySeenKeys$([...seen])
-      this.byApps$([...this.byApps$(), ...candidateEntries.map(entry => entry.app)])
-      if (candidateEntries.length) {
-        this.fetchMetadataAndProfiles(candidateEntries.map(entry => entry.event))
-      }
-    },
-
-    async loadMoreByApps () {
-      if (this.byIsLoading$() || !this.byHasMore$()) return
-      const authors = this.byAuthors$()
-      if (!authors.length) return
-
-      const is = this.isFilters$()
-      const as = this.asFilters$()
-      const no = this.noFilters$()
-      const defaultMode = as.length === 0 && is.length === 0
-      const includePublisher = defaultMode
-        ? !no.includes('as')
-        : as.includes('publisher')
-      const includeStarred = defaultMode
-        ? !no.includes('is')
-        : is.length > 0
-      const splitMode = includePublisher && includeStarred
-      if (!includePublisher && !includeStarred) {
-        this.byHasMore$(false)
-        return
-      }
-
-      this.byIsLoading$(true)
-      try {
-        if (includeStarred && !this.byStarredLoaded$()) {
-          await this.loadStarredApps()
-          this.byStarredLoaded$(true)
-        }
-        if (!includePublisher) {
-          this.byHasMore$(false)
-          return
-        }
-
-        const authorPubkeys = authors.map(author => author.pubkey)
-        const relaysByAuthor = await getRelaysByPubkey(authorPubkeys)
-        const relayToAuthors = pickRelaysForPubkeys(authorPubkeys, relaysByAuthor)
-        const relays = [...new Set([...relayToAuthors.keys(), ...nappRelays])]
-        const filter = {
-          kinds: [35128],
-          authors: authorPubkeys,
-          until: this.byOldestTimestamp$(),
-          limit: APPS_PER_PAGE
-        }
-
-        const existingKeys = new Set(this.bySeenKeys$())
-        const candidateEntries = []
-        let rawEventCount = 0
-        let oldestCreatedAt = this.byOldestTimestamp$()
-        const generator = nostrRelays.getEventsGenerator(filter, relays, { timeout: 20000 })
-
-        for await (const item of generator) {
-          if (item.type !== 'event') continue
-          const event = item.event
-          rawEventCount++
-          if (event.created_at < oldestCreatedAt) oldestCreatedAt = event.created_at
-
-          const dTag = getTagValue(event.tags, 'd')?.[0]
-          if (!dTag) continue
-          const address = `${event.pubkey}:${event.kind}:${dTag}`
-          const key = splitMode ? `publisher:${address}` : address
-          if (existingKeys.has(key)) continue
-          existingKeys.add(key)
-          const app = this.createAppFromManifestEvent(event)
-          if (app) {
-            app.source = 'publisher'
-            candidateEntries.push({ app, event })
-          }
-        }
-
-        this.bySeenKeys$([...existingKeys])
-        this.byApps$([...this.byApps$(), ...candidateEntries.map(entry => entry.app)])
-        if (rawEventCount > 0) this.byOldestTimestamp$(oldestCreatedAt - 1)
-        if (candidateEntries.length) {
-          this.fetchMetadataAndProfiles(candidateEntries.map(entry => entry.event))
-        }
-        if (rawEventCount === 0 ||
-          (candidateEntries.length < APPS_PER_PAGE / 2 && rawEventCount < APPS_PER_PAGE)) {
-          this.byHasMore$(false)
-        }
-      } catch (err) {
-        console.error('Failed to load recommended apps:', err)
-      } finally {
-        this.byIsLoading$(false)
-      }
-    },
-
-    async loadMoreAtApps () {
-      const relays = this.atRelays$()
-      if (!relays.length || this.atIsLoading$() || !this.atHasMore$()) return
-      this.atIsLoading$(true)
-
-      try {
-        const filter = {
-          kinds: [35128],
-          until: this.atOldestTimestamp$(),
-          limit: APPS_PER_PAGE
-        }
-        const existingKeys = new Set(this.atSeenKeys$())
-        const candidateEntries = []
-        let rawEventCount = 0
-        let oldestCreatedAt = this.atOldestTimestamp$()
-        const generator = nostrRelays.getEventsGenerator(filter, relays, { timeout: 20000 })
-
-        for await (const item of generator) {
-          if (item.type !== 'event') continue
-          const event = item.event
-          rawEventCount++
-          if (event.created_at < oldestCreatedAt) oldestCreatedAt = event.created_at
-
-          const dTag = getTagValue(event.tags, 'd')?.[0]
-          if (!dTag) continue
-          const key = `${event.pubkey}:${event.kind}:${dTag}`
-          if (existingKeys.has(key)) continue
-          existingKeys.add(key)
-          const app = this.createAppFromManifestEvent(event)
-          if (app) candidateEntries.push({ app, event })
-        }
-
-        this.atSeenKeys$([...existingKeys])
-        this.atApps$([...this.atApps$(), ...candidateEntries.map(entry => entry.app)])
-        if (rawEventCount > 0) this.atOldestTimestamp$(oldestCreatedAt - 1)
-        if (candidateEntries.length) {
-          this.fetchMetadataAndProfiles(candidateEntries.map(entry => entry.event))
-        }
-        if (rawEventCount === 0 ||
-          (candidateEntries.length < APPS_PER_PAGE / 2 && rawEventCount < APPS_PER_PAGE)) {
-          this.atHasMore$(false)
-        }
-      } catch (err) {
-        console.error('Failed to load apps from selected relays:', err)
-      } finally {
-        this.atIsLoading$(false)
-      }
-    },
-
-    // The lists pill cycles through Starred -> All Lists -> No Lists.
-    cycleIs () {
-      const is = this.isFilters$()
-      const as = this.asFilters$()
-      const no = this.noFilters$()
-      const state = is.includes('starred')
-        ? 'starred'
-        : (is.length === 0 && (as.length > 0 || no.includes('is'))
-            ? 'none'
-            : 'all')
-      if (state === 'starred') {
-        const publisherOn = as.includes('publisher')
-        this.asFilters$([])
-        this.isFilters$([])
-        this.noFilters$([
-          ...(publisherOn ? [] : ['as']),
-          ...no.filter(item => item !== 'as' && item !== 'is')
-        ])
-      } else if (state === 'all') {
-        this.asFilters$([])
-        this.isFilters$([])
-        this.noFilters$([...new Set([...no, 'is'])])
-      } else {
-        const publisherOn = as.includes('publisher') || !no.includes('as')
-        this.asFilters$(publisherOn ? ['publisher'] : [])
-        this.isFilters$(['starred'])
-        this.noFilters$([])
-      }
-      this.pushFiltersToUrl()
-    },
-
-    toggleAs (value) {
-      const is = this.isFilters$()
-      const as = this.asFilters$()
-      const no = this.noFilters$()
-      const isState = is.includes('starred')
-        ? 'starred'
-        : (is.length === 0 && (as.length > 0 || no.includes('is'))
-            ? 'none'
-            : 'all')
-      const publisherOn = as.includes(value) ||
-        (is.length === 0 && !no.includes('as'))
-      if (publisherOn) {
-        if (isState === 'starred') {
-          this.asFilters$(as.filter(item => item !== value))
-          this.isFilters$(is)
-          this.noFilters$([])
-        } else if (isState === 'all') {
-          this.asFilters$([])
-          this.isFilters$([])
-          this.noFilters$([...new Set([...no.filter(item => item !== 'is'), 'as'])])
-        } else {
-          this.asFilters$(as.filter(item => item !== value))
-          this.isFilters$([])
-          this.noFilters$([...new Set([...no, 'as', 'is'])])
-        }
-      } else {
-        if (isState === 'starred') {
-          this.asFilters$([...as, value])
-          this.isFilters$(is)
-          this.noFilters$([])
-        } else if (isState === 'all') {
-          this.asFilters$([])
-          this.isFilters$([])
-          this.noFilters$(no.filter(item => item !== 'as'))
-        } else {
-          this.asFilters$([...as, value])
-          this.isFilters$([])
-          this.noFilters$([])
-        }
-      }
-      this.pushFiltersToUrl()
-    },
-
-    async addAuthor (value) {
-      const text = value.trim()
-      if (!text) return
-      if (!tryDecodeUserReference(text)) {
-        showToast('Invalid author reference', 'error')
-        return
-      }
-      try {
-        const resolved = await resolveUserReference(text)
-        if (!resolved) {
-          showToast('Could not resolve author', 'error')
-          return
-        }
-        const current = this.byAuthors$()
-        if (current.some(author => author.pubkey === resolved.pubkey)) {
-          showToast('Author already added', 'info')
-          return
-        }
-        const hadAuthors = current.length > 0
-        this.byAuthors$([...current, { pubkey: resolved.pubkey, label: resolved.label }])
-        this.loadProfiles([resolved.pubkey])
-        if (!hadAuthors) {
-          const as = this.asFilters$()
-          const no = this.noFilters$()
-          const publisherOn = as.includes('publisher') || !no.includes('as')
-          this.asFilters$(publisherOn ? ['publisher'] : [])
-          this.isFilters$(['starred'])
-          this.noFilters$([])
-        }
-        this.pushFiltersToUrl()
-      } catch {
-        showToast('Could not resolve author', 'error')
-      }
-    },
-
-    removeAuthor (pubkey) {
-      this.byAuthors$(this.byAuthors$().filter(author => author.pubkey !== pubkey))
-      this.resetBySection()
-      this.pushFiltersToUrl()
-      if (this.byAuthors$().length) this.loadMoreByApps()
-    },
-
-    addRelay (value) {
-      const relay = normalizeStoreRelay(value)
-      if (!relay) {
-        showToast('Invalid relay URL', 'error')
-        return
-      }
-      const current = this.atRelays$()
-      if (current.includes(relay)) {
-        showToast('Relay already added', 'info')
-        return
-      }
-      this.atRelays$([...current, relay])
-      this.resetAtSection()
-      this.pushFiltersToUrl()
-      this.loadMoreAtApps()
-    },
-
-    removeRelay (relay) {
-      this.atRelays$(this.atRelays$().filter(value => value !== relay))
-      this.resetAtSection()
-      this.pushFiltersToUrl()
-      if (this.atRelays$().length) this.loadMoreAtApps()
-    },
-
-    buildQueryUrl ({ by, as, is, no, at }) {
-      const params = new URLSearchParams()
-      for (const value of by) params.append('by', value)
-      for (const value of as) params.append('as', value)
-      for (const value of is) params.append('is', value)
-      for (const value of no) params.append('no', value)
-      for (const value of at) params.append('at', value)
-      const query = params.toString()
-      return `${loc.route$().url.pathname}${query ? `?${query}` : ''}`
-    },
-
-    pushFiltersToUrl () {
-      const url = this.buildQueryUrl({
-        by: this.byAuthors$().map(author => author.label),
-        as: this.asFilters$(),
-        is: this.isFilters$(),
-        no: this.noFilters$(),
-        at: this.atRelays$()
-      })
-      loc.pushState(null, '', url)
-    },
-
     shareSection (kind) {
       const by = kind === 'by' ? this.byAuthors$().map(author => author.label) : []
       const as = kind === 'by' ? this.asFilters$() : []
@@ -1067,6 +540,9 @@ f('nappsIndex', function () {
 
   useTask(() => {
     return () => {
+      runtime.by.dispose()
+      runtime.at.dispose()
+      runtime.discover.dispose()
       const timeoutId = store.pendingOpenTimeoutId$()
       if (timeoutId) clearTimeout(timeoutId)
       const profileRetryTimeoutId = store.profileRetryTimeoutId$()
@@ -1090,25 +566,19 @@ f('nappsIndex', function () {
   const isFilters = store.isFilters$()
   const asFilters = store.asFilters$()
   const noFilters = store.noFilters$()
-  const defaultUnion = asFilters.length === 0 && isFilters.length === 0
-  const includePublisher = defaultUnion
-    ? !noFilters.includes('as')
-    : asFilters.includes('publisher')
-  const includeStarred = defaultUnion
-    ? !noFilters.includes('is')
-    : isFilters.length > 0
-  const publisherActive = asFilters.includes('publisher') ||
-    (defaultUnion && !noFilters.includes('as'))
-  const isPillState = isFilters.includes('starred')
-    ? 'starred'
-    : (isFilters.length === 0 && (asFilters.length > 0 || noFilters.includes('is'))
-        ? 'none'
-        : 'all')
+  const {
+    publisherActive,
+    isPillState,
+    splitMode
+  } = getByFilterMode({
+    as: asFilters,
+    is: isFilters,
+    no: noFilters
+  })
   const isPillLabel = isPillState === 'starred'
     ? 'Starred'
     : (isPillState === 'all' ? 'All Lists' : 'No Lists')
   const starredActive = isPillState !== 'none'
-  const splitMode = includePublisher && includeStarred
   const curationGroups = store.curationGroups$()
   const curatedApps = byApps.filter(app => app.source === 'curated')
   const publisherApps = splitMode
